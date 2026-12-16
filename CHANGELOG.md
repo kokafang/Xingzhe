@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0
+
+- Ship one universal ZIP for Intel and Apple silicon, including both background helpers and Sparkle.
+- Add experimental macOS 11 and 12 support for both modes with administrator-authorized helper installation and authenticated XPC.
+- Support open-lid idle prevention on Intel Macs running macOS 10.13 through 10.15. Disable Wake Once and explain the limit in the menu.
+- Verify deployment targets, helper metadata, update eligibility and restoration across the three system paths.
+
 ## 1.2.1
 
 - Make “一直醒着” and “只醒一次” mutually exclusive, independently enabled modes; either switch starts its mode directly and both can be off.

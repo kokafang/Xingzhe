@@ -3,6 +3,7 @@ import IOKit.pwr_mgt
 
 final class IdleGuard {
     private var displayID: IOPMAssertionID = 0
+    private var systemID: IOPMAssertionID = 0
     private var activityID: IOPMAssertionID = 0
     private var timer: Timer?
     private var activity: NSObjectProtocol?
@@ -13,6 +14,11 @@ final class IdleGuard {
         let result = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
             IOPMAssertionLevel(kIOPMAssertionLevelOn), "醒着：保持清醒" as CFString, &displayID)
         guard result == kIOReturnSuccess else { throw AwakeError(text: "无法启用防自动锁屏。") }
+        if WakeSupport.current == .idleOnly {
+            let system = IOPMAssertionCreateWithName(kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
+                IOPMAssertionLevel(kIOPMAssertionLevelOn), "醒着：开盖防休眠" as CFString, &systemID)
+            guard system == kIOReturnSuccess else { stop(); throw AwakeError(text: "无法启用开盖防休眠。") }
+        }
         do { try pulse() } catch { stop(); throw error }
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
                                                         reason: "醒着：保持后台服务连接")
@@ -34,6 +40,7 @@ final class IdleGuard {
         timer?.invalidate(); timer = nil
         if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
         if displayID != 0 { IOPMAssertionRelease(displayID); displayID = 0 }
+        if systemID != 0 { IOPMAssertionRelease(systemID); systemID = 0 }
         if activityID != 0 { IOPMAssertionRelease(activityID); activityID = 0 }
     }
     deinit { stop() }

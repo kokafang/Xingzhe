@@ -3,29 +3,30 @@ import ServiceManagement
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
-    private let toggle = NSSwitch()
-    private let onceToggle = NSSwitch()
+    private let toggle = AwakeSwitch()
+    private let onceToggle = AwakeSwitch()
     private let lidMonitor = LidMonitor()
     private var onceSession = WakeOnceSession()
     private var automaticStopMessage: String?
     // Session mode, not a persisted preference: launch always starts with both off.
     private var onlyOnce = false
     private let detail = NSTextField(wrappingLabelWithString: "已关闭 · 使用原有系统设置")
-    private let client = ServiceClient()
+    private let support = WakeSupport.current
+    private let client = makeWakeClient()
+    private var legacyRestorePending = false
     private let idle = IdleGuard()
     private let registration = HelperRegistration()
     private let updates = UpdateController()
     private lazy var updatePreparation = UpdatePreparation { [weak self] reply in
         guard let self else { reply(true, "应用已退出。"); return }
-        if self.daemon.status == .notRegistered || self.daemon.status == .notFound {
-            reply(false, self.registration.wasRegistered ? "请先重新启用后台服务，再重试更新。" : "")
-        } else if self.daemon.status == .enabled {
+        if self.support == .idleOnly || (self.support == .blessed && !self.legacyRestorePending) {
+            reply(false, "")
+        } else if self.support == .blessed || self.registration.isEnabled {
             self.client.request("set", enabled: false, completion: reply)
-        } else {
+        } else if self.registration.requiresApproval {
             reply(true, "请先在系统设置中批准后台服务，再重试更新。")
-        }
+        } else { reply(false, self.registration.wasRegistered ? "请先重新启用后台服务，再重试更新。" : "") }
     }
-    private let daemon = SMAppService.daemon(plistName: daemonPlist)
     private var enabled = false
     private var busy = false
     private var timer: Timer?
@@ -70,21 +71,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.enabled = false
             self.render(message + " · 已结束保持清醒")
         }
-        if !UserDefaults.standard.bool(forKey: "loginSetupCompleted") {
+        if #available(macOS 13, *), !UserDefaults.standard.bool(forKey: "loginSetupCompleted") {
             do {
                 try SMAppService.mainApp.register()
                 UserDefaults.standard.set(true, forKey: "loginSetupCompleted")
             } catch { render("登录自启动未启用：\(error.localizedDescription)") }
         }
-        timer = Timer(timeInterval: ServiceTiming.heartbeatInterval, repeats: true) { [weak self] _ in self?.tick() }
-        RunLoop.main.add(timer!, forMode: .common)
+        if support != .idleOnly {
+            timer = Timer(timeInterval: ServiceTiming.heartbeatInterval, repeats: true) { [weak self] _ in self?.tick() }
+            RunLoop.main.add(timer!, forMode: .common)
+        }
         updates.canStartCheck = { [weak self] in self?.busy == false }
         busy = true
         render("正在检查后台服务…")
         registration.ensureCurrent { [weak self] error in
             guard let self else { return }
             self.busy = false
-            self.waitingForApproval = self.daemon.status == .requiresApproval
+            self.waitingForApproval = self.registration.requiresApproval
             self.render(error)
             self.updates.start()
         }
@@ -108,6 +111,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onceToggle.target = self; onceToggle.action = #selector(onceChanged)
         onceToggle.setAccessibilityLabel("只醒一次，合盖后再次开盖自动关闭醒着")
         onceToggle.toolTip = "开启即保持运行；合盖后再次开盖自动关闭。与一直醒着互斥。"
+        if support == .idleOnly {
+            label.stringValue = "一直醒着（仅开盖）"
+            toggle.setAccessibilityLabel(label.stringValue)
+            toggle.toolTip = "保持屏幕亮起，避免空闲休眠。合盖仍可能休眠。"
+            onceLabel.textColor = .disabledControlTextColor
+            onceToggle.toolTip = "只醒一次需要 macOS 11 或更高版本。"
+            onceToggle.setAccessibilityLabel(onceToggle.toolTip)
+        }
         root.addSubview(onceLabel); root.addSubview(onceToggle)
         detail.font = .systemFont(ofSize: 11)
         detail.textColor = .secondaryLabelColor
@@ -125,20 +136,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func render(_ message: String? = nil) {
         if let message, !message.isEmpty, message != lastDiagnostic {
-            AwakeLog.app.notice("状态：\(message, privacy: .public)")
+            AwakeLog.app.notice("状态：\(message)")
         }
         lastDiagnostic = message ?? ""
         toggle.state = enabled && !onlyOnce ? .on : .off
         toggle.isEnabled = !busy
         onceToggle.state = enabled && onlyOnce ? .on : .off
-        onceToggle.isEnabled = !busy
-        statusItem.button?.image = NSImage(systemSymbolName: enabled ? "sun.max.fill" : "moon.zzz",
-                                          accessibilityDescription: enabled ? "醒着：已开启" : "醒着：已关闭")
+        onceToggle.isEnabled = !busy && support != .idleOnly
+        statusItem.button?.image = awakeStatusImage(enabled: enabled)
         statusItem.button?.image?.isTemplate = true
         statusItem.button?.toolTip = enabled ? "醒着 · 保持清醒已开启" : "醒着 · 已关闭"
         let standard = enabled ? "一直醒着 · 手动关闭后恢复原设置" : "已关闭 · 使用原有系统设置"
         let onceHint = "只醒一次 · 合盖后开盖自动关闭"
-        detail.stringValue = message ?? (enabled && onlyOnce ? onceHint : standard)
+        if support == .idleOnly {
+            detail.stringValue = message ?? (enabled ? "仅开盖防休眠 · 合盖仍可能休眠" : "已关闭 · 合盖功能需要 macOS 11 或更高版本")
+        } else { detail.stringValue = message ?? (enabled && onlyOnce ? onceHint : standard) }
     }
 
     @objc private func onceChanged() {
@@ -175,6 +187,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func enableMode(once: Bool) {
+        if support == .idleOnly {
+            guard !once else { render("合盖功能需要 macOS 11 或更高版本"); return }
+            change(true)
+            return
+        }
         if enabled {
             // Change only the ending condition; keep the same helper session and
             // original recovery journal while moving between the two modes.
@@ -189,23 +206,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         onlyOnce = once
         do {
-            if daemon.status == .notRegistered || daemon.status == .notFound { try daemon.register() }
-            if daemon.status == .requiresApproval {
-                waitingForApproval = true
-                render("需批准后台服务 · 批准后再打开开关")
-                SMAppService.openSystemSettingsLoginItems()
-                return
-            }
-            guard daemon.status == .enabled else { throw AwakeError(text: "后台服务未启用，请在系统设置中批准。") }
             if onlyOnce { try beginOnceTracking() }
             busy = true
-            render("正在检查后台服务…")
-            registration.ensureCurrent { [weak self] error in
+            render(support == .blessed ? "正在检查后台服务 · 首次使用需管理员授权" : "正在检查后台服务…")
+            registration.ensureCurrent(activating: true) { [weak self] error in
                 guard let self else { return }
                 self.busy = false
                 if let error {
                     self.cancelOnceTracking()
-                    self.waitingForApproval = self.daemon.status == .requiresApproval
+                    self.waitingForApproval = self.registration.requiresApproval
                     self.render(error)
                 } else if self.onceSession.needsStop {
                     let message = self.automaticStopMessage
@@ -226,8 +235,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if desired {
             do { try idle.start() } catch { busy = false; cancelOnceTracking(); render(error.localizedDescription); return }
         }
+        if support == .idleOnly {
+            enabled = desired
+            busy = false
+            render()
+            return
+        }
+        if support == .blessed && desired { legacyRestorePending = true }
         client.request("set", enabled: desired) { [weak self] active, message in
             guard let self, self.generation == current else { return }
+            if !active && message.isEmpty { self.legacyRestorePending = false }
             self.busy = false; self.enabled = active; self.lastReply = ProcessInfo.processInfo.systemUptime
             if desired && self.onceSession.needsStop {
                 let reason = self.automaticStopMessage
@@ -251,7 +268,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func tick() {
-        if waitingForApproval && daemon.status == .enabled {
+        guard support != .idleOnly else { return }
+        if waitingForApproval && registration.isEnabled {
             waitingForApproval = false
             render("后台服务已就绪 · 可以打开开关")
         }
@@ -265,7 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !heartbeatPending else { return }
         heartbeatPending = true
         let current = generation
-        client.request("heartbeat") { [weak self] active, message in
+        client.request("heartbeat", enabled: false) { [weak self] active, message in
             guard let self, self.generation == current else { return }
             self.heartbeatPending = false
             self.lastReply = ProcessInfo.processInfo.systemUptime; self.enabled = active
@@ -279,7 +297,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard statusItem != nil else { return .terminateNow }
         guard !registration.isRepairing else { return .terminateCancel }
         cancelOnceTracking()
-        if updates.installingUpdate || daemon.status == .enabled {
+        if support == .idleOnly {
+            idle.stop(); timer?.invalidate()
+            return .terminateNow
+        }
+        if updates.installingUpdate || registration.isEnabled || legacyRestorePending {
             generation += 1
             busy = true; heartbeatPending = false
             idle.stop(); enabled = false
@@ -304,7 +326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !enabled { client.disconnect(); return .terminateNow }
         client.request("set", enabled: false) { [weak self] _, message in
             self?.client.disconnect()
-            if !message.isEmpty { AwakeLog.app.error("退出恢复：\(message, privacy: .public)") }
+            if !message.isEmpty { AwakeLog.app.error("退出恢复：\(message)") }
             NSApp.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
@@ -312,6 +334,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 if CommandLine.arguments.contains("--repair-helper") {
+    guard #available(macOS 13, *) else {
+        guard #available(macOS 11, *) else { print("仅支持开盖防休眠，无需后台服务。"); exit(1) }
+        do { try LegacyRegistration.installIfNeeded(force: true); print("legacy helper installed"); exit(0) }
+        catch { print(error.localizedDescription); exit(1) }
+    }
     let service = SMAppService.daemon(plistName: daemonPlist)
     if service.status == .notRegistered || service.status == .notFound {
         do { try service.register(); print("helper=\(service.status.rawValue)"); exit(service.status == .enabled ? 0 : 1) }
@@ -333,7 +360,8 @@ if CommandLine.arguments.contains("--repair-helper") {
     exit(done && service.status == .enabled ? 0 : 1)
 }
 if CommandLine.arguments.contains("--check-service") || CommandLine.arguments.contains("--test-service") || CommandLine.arguments.contains("--test-disconnect") {
-    let client = ServiceClient()
+    guard WakeSupport.current != .idleOnly else { print("仅支持开盖防休眠，无需后台服务。"); exit(1) }
+    let client = makeWakeClient()
     let idle = IdleGuard()
     var done = false
     var success = false
@@ -347,7 +375,7 @@ if CommandLine.arguments.contains("--check-service") || CommandLine.arguments.co
         let read = Process(); read.executableURL = URL(fileURLWithPath: "/usr/bin/pmset"); read.arguments = ["-g"]
         try? read.run(); read.waitUntilExit()
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-            client.request("heartbeat") { alive, error in
+            client.request("heartbeat", enabled: false) { alive, error in
                 print("heartbeat active=\(alive), error=\(error)")
                 client.request("set", enabled: false) { active, message in
                     print("restored active=\(active), error=\(message)")
@@ -363,8 +391,13 @@ if CommandLine.arguments.contains("--check-service") || CommandLine.arguments.co
 }
 
 if CommandLine.arguments.contains("--diagnostics") {
-    print("login=\(SMAppService.mainApp.status.rawValue)")
-    print("helper=\(SMAppService.daemon(plistName: daemonPlist).status.rawValue)")
+    print("mode=\(WakeSupport.current.rawValue)")
+    if #available(macOS 13, *) {
+        print("login=\(SMAppService.mainApp.status.rawValue)")
+        print("helper=\(SMAppService.daemon(plistName: daemonPlist).status.rawValue)")
+    } else if #available(macOS 11, *) {
+        print("legacyInstalled=\(FileManager.default.fileExists(atPath: LegacyRegistration.installed.path))")
+    }
     print("appSignature=\((try? signingRequirement(for: Bundle.main.bundleURL)) ?? "invalid")")
     exit(0)
 }

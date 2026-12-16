@@ -28,9 +28,9 @@ final class LidMonitor {
         guard let matching = IOServiceMatching("IOPMrootDomain") else {
             throw AwakeError(text: "无法检测合盖状态，不能启用只醒一次。")
         }
-        root = IOServiceGetMatchingService(kIOMainPortDefault, matching)
+        root = IOServiceGetMatchingService(mach_port_t(MACH_PORT_NULL), matching)
         guard root != IO_OBJECT_NULL,
-              let newPort = IONotificationPortCreate(kIOMainPortDefault) else {
+              let newPort = IONotificationPortCreate(mach_port_t(MACH_PORT_NULL)) else {
             stop()
             throw AwakeError(text: "无法检测合盖状态，不能启用只醒一次。")
         }

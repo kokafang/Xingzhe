@@ -20,6 +20,9 @@ extension AppDelegate {
     var testIdle: Bool { idle.active }
     var testTracking: Bool { lidMonitor.monitoring }
     var testNote: String { testMessage }
+    var testAllowsOnce: Bool { onceToggle.isEnabled }
+    var testRegistered: Bool { !registration.completions.isEmpty }
+    func testPrepare(_ callback: @escaping (Bool, String) -> Void) { updatePreparation.run(completion: callback) }
     var testModeEnabled: Bool { onlyOnce }
     var testSwitches: String { "\(toggle.state == .on):\(onceToggle.state == .on)" }
 }
@@ -133,5 +136,45 @@ do {
     let app = AppDelegate.testApp()
     app.testOnce(true); app.testLidFailure(); app.testRegister()
     check(app.testRequests.isEmpty && !app.testEnabled && app.testSwitches == "false:false", "monitor failure during registration prevents enable")
+}
+do {
+    WakeSupport.current = .idleOnly
+    let app = AppDelegate.testApp()
+    check(!app.testAllowsOnce, "idle-only disables one-shot control")
+    app.testOnce(true)
+    check(!app.testTracking && !app.testEnabled && !app.testRegistered, "idle-only rejects one-shot before registration")
+    app.testAlways(true); app.testHeartbeat()
+    check(app.testIdle && app.testSwitches == "true:false" && !app.testBusy, "idle-only activates local idle assertions")
+    check(!app.testRegistered && app.testRequests.isEmpty, "idle-only never starts a privileged operation")
+    app.testAlways(false)
+    check(!app.testIdle && app.testSwitches == "false:false", "idle-only releases local assertions")
+    var allowed = false
+    app.testPrepare { allowed = $0 && $1.isEmpty }
+    check(allowed && app.testRequests.isEmpty, "idle-only update does not wait on a nonexistent daemon")
+}
+do {
+    WakeSupport.current = .blessed
+    let app = AppDelegate.testApp()
+    app.testOnce(true); app.testRegister("cancelled")
+    check(!app.testTracking && !app.testEnabled && app.testRequests.isEmpty, "cancelled legacy authorization never enables power")
+    var allowed = false
+    app.testPrepare { allowed = $0 && $1.isEmpty }
+    check(allowed && app.testRequests.isEmpty, "legacy update without session never asks for authorization")
+    app.testOnce(true); app.testLid(true); app.testLid(false); app.testRegister()
+    check(app.testRequests.isEmpty && !app.testEnabled, "opening during legacy authorization cancels activation")
+    app.testOnce(true); app.testRegister(); app.testReply(0, true)
+    app.testLid(true); app.testLid(false); app.testReply(1, false)
+    check(app.testSwitches == "false:false" && !app.testIdle && !app.testTracking, "legacy one-shot restores on opening")
+    allowed = false
+    app.testPrepare { allowed = $0 && $1.isEmpty }
+    check(allowed && app.testRequests.count == 2, "confirmed legacy stop need not reconnect")
+    app.testAlways(true); app.testRegister(); app.testReply(2, true)
+    allowed = false
+    app.testPrepare { allowed = $0 && $1.isEmpty }
+    check(!allowed && app.testRequests.last == "set:false", "active legacy update requires confirmed recovery")
+    app.testReply(3, false, "recovery failed")
+    check(!allowed, "failed legacy restore blocks update")
+    app.testPrepare { allowed = $0 && $1.isEmpty }; app.testReply(4, false)
+    check(allowed, "legacy restore can retry after failure")
 }
 print("\(checks) AppDelegate wake-once integration checks passed; no system power changes")

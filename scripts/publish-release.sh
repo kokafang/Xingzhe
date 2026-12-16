@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Resources/Info.plist)"
 TAG="v$VERSION"
 RELEASE_DIR="$PWD/build/releases/$VERSION"
+ARCHIVE="build/releases/$VERSION/Xingzhe-$VERSION-macOS-universal.zip"
 if gh release view "$TAG" --repo kokafang/Xingzhe >/dev/null 2>&1; then
     echo "Release $TAG already exists; do not overwrite signed release assets." >&2
     exit 1
@@ -21,15 +22,15 @@ git push --atomic origin main "refs/tags/$TAG"
 # Keep the unmodified signed feed as a release asset for recovery/republication.
 gh release create "$TAG" --repo kokafang/Xingzhe --verify-tag --title "Xingzhe $VERSION" \
     --notes-file "updates/release-notes/$VERSION.html" \
-    "build/releases/$VERSION/Xingzhe-$VERSION-macOS-arm64.zip" "build/releases/$VERSION/SHA256SUMS.txt" "build/releases/$VERSION/appcast.xml"
+    "$ARCHIVE" "build/releases/$VERSION/SHA256SUMS.txt" "build/releases/$VERSION/appcast.xml"
 gh api "repos/kokafang/Xingzhe/releases/tags/$TAG" > "$RELEASE_DIR/published-release.json"
-python3 - "$RELEASE_DIR" <<'PY'
+python3 - "$RELEASE_DIR" "$ARCHIVE" <<'PY'
 import hashlib, json, pathlib, sys
 folder = pathlib.Path(sys.argv[1])
 release = json.loads((folder / 'published-release.json').read_text())
 assert not release['draft'] and not release['prerelease']
 assets = {a['name']: a for a in release['assets']}
-for file in [next(folder.glob('*.zip')), folder / 'appcast.xml', folder / 'SHA256SUMS.txt']:
+for file in [pathlib.Path(sys.argv[2]), folder / 'appcast.xml', folder / 'SHA256SUMS.txt']:
     asset = assets[file.name]
     assert asset['size'] == file.stat().st_size, file.name
     assert asset['digest'] == 'sha256:' + hashlib.sha256(file.read_bytes()).hexdigest(), file.name

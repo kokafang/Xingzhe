@@ -3,6 +3,7 @@
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import platform
 import plistlib
 import shutil
 import subprocess
@@ -21,7 +22,10 @@ def run(*args):
     subprocess.run(list(map(str, args)), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
 sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
-run("xcrun", "swiftc", "-swift-version", "5", "-sdk", sdk, "-target", "arm64-apple-macos13.0",
+# These fixtures only execute on the test host. The release app is checked
+# separately with verify-universal.py.
+host_version = subprocess.check_output(["sw_vers", "-productVersion"], text=True).strip()
+run("xcrun", "swiftc", "-swift-version", "5", "-sdk", sdk, "-target", f"{platform.machine()}-apple-macos{host_version}",
     "-module-cache-path", ROOT / "build/cache", ROOT / "Sources/Shared/UpdatePreparation.swift",
     ROOT / "Tests/UpdateIntegration/main.swift", "-F", SPARKLE, "-framework", "Sparkle",
     "-framework", "AppKit", "-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
@@ -50,7 +54,7 @@ for case in cases:
         info = {"CFBundleIdentifier": bundle_id, "CFBundleName": "Xingzhe Update Test",
                 "CFBundleExecutable": "UpdateIntegration", "CFBundlePackageType": "APPL",
                 "CFBundleVersion": version, "CFBundleShortVersionString": "1.0." + version,
-                "LSMinimumSystemVersion": "13.0", "LSUIElement": True,
+                "LSMinimumSystemVersion": host_version, "LSUIElement": True,
                 "SUFeedURL": prefix + ("missing.xml" if case == "offline" else "appcast.xml"),
                 "SUPublicEDKey": PUBLIC_KEY, "SUVerifyUpdateBeforeExtraction": True,
                 "SURequireSignedFeed": True, "SUEnableAutomaticChecks": False,

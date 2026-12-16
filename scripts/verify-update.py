@@ -25,7 +25,9 @@ public_key = subprocess.check_output([str(root / "build/dependencies/Sparkle-2.9
 assert public_key == info["SUPublicEDKey"], "Signing account does not match the app's public key"
 assert item.findtext("s:version", namespaces=ns) == info["CFBundleVersion"]
 assert item.findtext("s:shortVersionString", namespaces=ns) == info["CFBundleShortVersionString"]
-assert item.findtext("s:minimumSystemVersion", namespaces=ns) == "13.0"
+assert item.findtext("s:minimumSystemVersion", namespaces=ns) == info["LSMinimumSystemVersion"]
+assert not item.findtext("s:hardwareRequirements", namespaces=ns), "Universal update must allow Intel and Apple silicon"
+assert archive.name == f'Xingzhe-{info["CFBundleShortVersionString"]}-macOS-universal.zip'
 # Verification uses Sparkle's public-key verifier CLI. No key is exported.
 subprocess.run([str(root / "build/dependencies/Sparkle-2.9.6/bin/sign_update"),
                 "--account", "local.xingzhe.awake", "--verify", str(archive), signature], check=True)

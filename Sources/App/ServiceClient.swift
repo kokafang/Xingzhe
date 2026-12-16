@@ -2,7 +2,7 @@ import Foundation
 
 // XPC replies arrive off the main queue. Claim completion there, so a reply
 // already received cannot lose to a timeout waiting in the UI queue.
-private final class ServiceReply {
+final class ServiceReply {
     private let lock = NSLock()
     private var finished = false
     private let completion: (Bool, String) -> Void
@@ -31,6 +31,7 @@ final class ServiceClient {
     }
 
     static func defaultConnection() throws -> NSXPCConnection {
+        guard #available(macOS 13, *) else { throw AwakeError(text: "此系统需要旧版后台服务。") }
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/HelperTools/AwakeHelper")
         let connection = NSXPCConnection(machServiceName: serviceName, options: .privileged)
         connection.setCodeSigningRequirement(try signingRequirement(for: helper))
@@ -62,7 +63,7 @@ final class ServiceClient {
             if reply.resolve(active, message) {
                 let elapsed = ProcessInfo.processInfo.systemUptime - started
                 if elapsed > 2 {
-                    AwakeLog.app.notice("Delayed helper reply: action=\(action, privacy: .public), seconds=\(elapsed), active=\(active)")
+                    AwakeLog.app.notice("Delayed helper reply: action=\(action), seconds=\(elapsed), active=\(active)")
                 }
             }
         }
@@ -78,7 +79,7 @@ final class ServiceClient {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + ServiceTiming.responseTimeout) { [weak self, weak connection] in
                 guard reply.resolve(false, "后台服务响应超时，正在自动恢复原设置。") else { return }
-                AwakeLog.app.error("Helper response timed out: action=\(action, privacy: .public)")
+                AwakeLog.app.error("Helper response timed out: action=\(action)")
                 if let connection, self?.connection === connection {
                     // Preserve this specific error instead of reporting a second,
                     // generic disconnect and discarding the request's completion.

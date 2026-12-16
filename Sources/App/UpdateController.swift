@@ -43,12 +43,12 @@ final class UpdateController: NSObject, SPUUpdaterDelegate, SPUStandardUserDrive
 
     func updater(_ updater: SPUUpdater, willInstallUpdate item: SUAppcastItem) {
         installingUpdate = true
-        AwakeLog.app.notice("Preparing update to \(item.displayVersionString, privacy: .public)")
+        AwakeLog.app.notice("Preparing update to \(item.displayVersionString)")
     }
 
     func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
         installingUpdate = false
-        AwakeLog.app.error("Update ended: \(error.localizedDescription, privacy: .public)")
+        AwakeLog.app.error("Update ended: \(error.localizedDescription)")
     }
 
     var supportsGentleScheduledUpdateReminders: Bool { true }

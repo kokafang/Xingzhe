@@ -12,7 +12,7 @@ final class SystemPowerBackend: PowerBackend {
         defer {
             let elapsed = ProcessInfo.processInfo.systemUptime - started
             if elapsed > 2 {
-                AwakeLog.helper.notice("Slow pmset operation: arguments=\(arguments.joined(separator: " "), privacy: .public), seconds=\(elapsed)")
+                AwakeLog.helper.notice("Slow pmset operation: arguments=\(arguments.joined(separator: " ")), seconds=\(elapsed)")
             }
         }
         let process = Process()
@@ -42,7 +42,7 @@ final class SystemPowerBackend: PowerBackend {
 
     func readDisabled() throws -> Bool {
         try SleepStateReader.read(pmsetOutput: { try self.pmset(["-g"]) }, kernelValue: {
-            let root = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+            let root = IOServiceGetMatchingService(mach_port_t(MACH_PORT_NULL), IOServiceMatching("IOPMrootDomain"))
             guard root != IO_OBJECT_NULL else { return nil }
             defer { IOObjectRelease(root) }
             return IORegistryEntryCreateCFProperty(root, "SleepDisabled" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
@@ -92,7 +92,7 @@ final class Session: NSObject, AwakeService {
                 } else { try engine.disable(owner: self.id) }
                 reply(engine.owner == self.id, "")
             } catch {
-                AwakeLog.helper.error("Set failed: \(error.localizedDescription, privacy: .public)")
+                AwakeLog.helper.error("Set failed: \(error.localizedDescription)")
                 reply(engine.owner == self.id, error.localizedDescription)
             }
         }
@@ -107,7 +107,7 @@ final class Session: NSObject, AwakeService {
                 try engine.renew(owner: self.id, now: ProcessInfo.processInfo.systemUptime)
                 reply(true, "")
             } catch {
-                AwakeLog.helper.error("保持清醒心跳结束：\(error.localizedDescription, privacy: .public)")
+                AwakeLog.helper.error("保持清醒心跳结束：\(error.localizedDescription)")
                 reply(false, error.localizedDescription)
             }
         }
@@ -117,6 +117,7 @@ final class Session: NSObject, AwakeService {
     }
 }
 
+#if !LEGACY_HELPER
 final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         guard connection.effectiveUserIdentifier != 0 else { return false }
@@ -129,17 +130,40 @@ final class ListenerDelegate: NSObject, NSXPCListenerDelegate {
         return true
     }
 }
+#endif
 
 if CommandLine.arguments.contains("--diagnostics") {
     do {
         print("SleepDisabled=\(try SystemPowerBackend().readDisabled())")
+#if LEGACY_HELPER
+        print("legacyService=\(legacyServiceName)")
+#else
         let containingApp = try containingAppURL()
         print("clientRequirement=\(try signingRequirement(for: containingApp))")
+#endif
         exit(0)
     } catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
 }
 
 guard geteuid() == 0 else { fputs("后台服务需要系统授权。\n", stderr); exit(1) }
+// An OS upgrade can leave an older blessed job registered. Only one daemon
+// may ever read/write the recovery journal or change the global preference.
+let powerLock = open("/var/run/local.xingzhe.awake.power.lock",
+                     O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+guard powerLock >= 0 else { exit(1) }
+if flock(powerLock, LOCK_EX | LOCK_NB) != 0 {
+#if LEGACY_HELPER
+    if #available(macOS 13, *), errno == EWOULDBLOCK { exit(0) }
+#endif
+    exit(1)
+}
+#if LEGACY_HELPER
+// On Ventura and later the app uses SMAppService. Recover once if necessary,
+// then retire without opening the old endpoint. launchd retries on failure.
+if #available(macOS 13, *) {
+    do { try engine.recover(); exit(0) } catch { exit(1) }
+}
+#endif
 // Recover even if the containing application has since become invalid.
 workQueue.sync { try? engine.recover() }
 let timer = DispatchSource.makeTimerSource(queue: workQueue)
@@ -147,16 +171,26 @@ timer.schedule(deadline: .now() + 2, repeating: 2)
 timer.setEventHandler { engine.tick(now: ProcessInfo.processInfo.systemUptime) }
 timer.resume()
 
+#if LEGACY_HELPER
+let listener: xpc_connection_t
+do { listener = try startLegacyListener() }
+catch { AwakeLog.helper.error("旧版后台初始化失败：\(error.localizedDescription)"); exit(1) }
+#else
 let listener = NSXPCListener(machServiceName: serviceName)
 let delegate = ListenerDelegate()
 do {
     listener.setConnectionCodeSigningRequirement(try signingRequirement(for: containingAppURL()))
     listener.delegate = delegate
     listener.resume()
-} catch { AwakeLog.helper.error("后台初始化失败：\(error.localizedDescription, privacy: .public)") }
+} catch { AwakeLog.helper.error("后台初始化失败：\(error.localizedDescription)") }
+#endif
 // Remain alive to retry restoration, even if authentication cannot initialize.
 for sig in [SIGTERM, SIGINT] { signal(sig, SIG_IGN) }
 let shutdown = DispatchSource.makeSignalSource(signal: SIGTERM, queue: workQueue)
-shutdown.setEventHandler { try? engine.recover(); exit(0) }
+shutdown.setEventHandler {
+    // The older launchd job retries unsuccessful exits. Never signal a
+    // successful shutdown while the recovery journal still needs attention.
+    do { try engine.recover(); exit(0) } catch { exit(1) }
+}
 shutdown.resume()
 dispatchMain()

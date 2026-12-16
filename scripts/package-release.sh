@@ -10,13 +10,13 @@ bash scripts/notarize-app.sh "$APP"
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")"
 RELEASE_DIR="$PWD/build/releases/$VERSION"
 mkdir -p "$RELEASE_DIR"
-ARCHIVE="$RELEASE_DIR/Xingzhe-$VERSION-macOS-arm64.zip"
+ARCHIVE="$RELEASE_DIR/Xingzhe-$VERSION-macOS-universal.zip"
 NOTES="$PWD/updates/release-notes/$VERSION.html"
 [[ -f "$NOTES" ]] || { echo "Missing release notes: $NOTES" >&2; exit 1; }
 # Sparkle and manual downloads use the same app-only archive. Documents and
 # licenses are embedded in Resources before the app is signed by build.sh.
 ditto -c -k --keepParent --norsrc --noextattr "$APP" "$ARCHIVE"
-cp "$NOTES" "$RELEASE_DIR/Xingzhe-$VERSION-macOS-arm64.html"
+cp "$NOTES" "${ARCHIVE%.zip}.html"
 # Rebuild the latest-only feed, avoiding stale entries when packaging twice.
 if [[ -f "$RELEASE_DIR/appcast.xml" ]]; then
     mv "$RELEASE_DIR/appcast.xml" "$RELEASE_DIR/appcast.previous.xml.bak"

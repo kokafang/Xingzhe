@@ -4,11 +4,15 @@ struct AwakeError: LocalizedError {
     let text: String
     var errorDescription: String? { text }
 }
-let daemonPlist = "test-only.daemon"
+enum WakeSupport {
+    case managed, blessed, idleOnly
+    static var current = WakeSupport.managed
+}
 final class FakeStatusItem {}
 final class FakeSwitch {
     enum State { case on, off }
     var state: State = .off
+    var isEnabled = true
 }
 final class FakeTextField {
     init(wrappingLabelWithString: String) {}
@@ -64,15 +68,13 @@ final class FakeLidMonitor {
 }
 final class FakeHelperRegistration {
     var wasRegistered = true
+    var isEnabled: Bool { WakeSupport.current == .managed }
+    var requiresApproval = false
     var completions: [(String?) -> Void] = []
-    func ensureCurrent(completion: @escaping (String?) -> Void) { completions.append(completion) }
+    func ensureCurrent(activating: Bool, completion: @escaping (String?) -> Void) {
+        precondition(activating)
+        completions.append(completion)
+    }
     func markCurrent() {}
 }
 final class FakeUpdateController {}
-final class FakeSMAppService {
-    enum Status { case enabled, notRegistered, notFound, requiresApproval }
-    var status: Status = .enabled
-    static func daemon(plistName: String) -> FakeSMAppService { FakeSMAppService() }
-    func register() throws { status = .enabled }
-    static func openSystemSettingsLoginItems() { fatalError("unexpected system-settings request") }
-}

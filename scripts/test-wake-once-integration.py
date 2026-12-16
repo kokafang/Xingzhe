@@ -21,26 +21,26 @@ source = source.split('    @objc private func quitApp()')[0] + '}\n'
 start = source.index('    func applicationDidFinishLaunching(')
 end = source.index('    private func buildMenu()', start)
 launch = source[start:end]
-callbacks = launch[launch.index('        lidMonitor.onChange ='):launch.index('        if !UserDefaults.standard.bool')]
+callbacks = launch[launch.index('        lidMonitor.onChange ='):launch.index('        if #available(macOS 13, *)')]
 source = source[:start] + '    func installTestCallbacks() {\n' + callbacks + '    }\n\n' + source[end:]
 start = source.index('    private func buildMenu()')
 end = source.index('    @objc private func onceChanged()', start)
 render_source = source[source.index('    private func render(', start):end]
 # Keep the actual production state assignments: the test must catch two switches
 # accidentally rendered on together, rather than reproducing expected logic.
-switch_states = re.findall(r'^        (?:onceToggle|toggle)\.state = .+$', render_source, re.MULTILINE)
-assert len(switch_states) == 2, "Expected two production switch state assignments"
+switch_states = re.findall(r'^        (?:onceToggle|toggle)\.(?:state|isEnabled) = .+$', render_source, re.MULTILINE)
+assert len(switch_states) == 4, "Expected state and availability for both switches"
 source = source[:start] + ('    private var testMessage = ""\n'
     '    private func render(_ message: String? = nil) {\n'
     '        testMessage = message ?? ""\n' + '\n'.join(switch_states) + '\n    }\n\n') + source[end:]
 source = source.replace('import AppKit\nimport ServiceManagement\n', 'import Foundation\n')
 source = source.replace('NSObject, NSApplicationDelegate', 'NSObject')
 for old, new in {
-    'NSStatusItem': 'FakeStatusItem', 'NSSwitch': 'FakeSwitch',
-    'NSTextField': 'FakeTextField', 'ServiceClient': 'FakeServiceClient',
+    'NSStatusItem': 'FakeStatusItem', 'AwakeSwitch': 'FakeSwitch',
+    'NSTextField': 'FakeTextField', 'makeWakeClient()': 'FakeServiceClient()',
     'IdleGuard': 'FakeIdleGuard', 'LidMonitor': 'FakeLidMonitor',
     'HelperRegistration': 'FakeHelperRegistration', 'UpdateController': 'FakeUpdateController',
-    'SMAppService': 'FakeSMAppService', 'UserDefaults.standard': 'TestDefaults.standard',
+    'UserDefaults.standard': 'TestDefaults.standard',
 }.items():
     source = source.replace(old, new)
 source = '\n'.join(line for line in source.splitlines() if 'AwakeLog.' not in line)

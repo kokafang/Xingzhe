@@ -4,12 +4,21 @@ import ServiceManagement
 // Refresh the running daemon for every build, including Developer ID builds
 // whose designated signing requirement stays stable across app updates.
 final class HelperRegistration {
-    private let service = SMAppService.daemon(plistName: daemonPlist)
+    @available(macOS 13, *)
+    private var service: SMAppService { SMAppService.daemon(plistName: daemonPlist) }
     private let probe = ServiceClient()
     private let defaults = UserDefaults.standard
     private let signatureKey = "registeredHelperAppSignature"
     private(set) var isRepairing = false
     var wasRegistered: Bool { defaults.string(forKey: signatureKey) != nil }
+    var requiresApproval: Bool {
+        if #available(macOS 13, *) { return service.status == .requiresApproval }
+        return false
+    }
+    var isEnabled: Bool {
+        if #available(macOS 13, *) { return service.status == .enabled }
+        return false
+    }
 
     private func registrationIdentity() throws -> String {
         let requirement = try signingRequirement(for: Bundle.main.bundleURL)
@@ -18,14 +27,33 @@ final class HelperRegistration {
     }
 
     func markCurrent() {
+        guard #available(macOS 13, *) else { return }
         if let signature = try? registrationIdentity() {
             defaults.set(signature, forKey: signatureKey)
         }
     }
 
-    func ensureCurrent(completion: @escaping (String?) -> Void) {
+    func ensureCurrent(activating: Bool = false, completion: @escaping (String?) -> Void) {
+        guard #available(macOS 13, *) else {
+            guard activating, #available(macOS 11, *) else { completion(nil); return }
+            isRepairing = true
+            DispatchQueue.global(qos: .userInitiated).async {
+                let failure: String?
+                do { try LegacyRegistration.installIfNeeded(); failure = nil }
+                catch { failure = error.localizedDescription }
+                DispatchQueue.main.async { self.finish(failure, completion) }
+            }
+            return
+        }
+        if activating && (service.status == .notRegistered || service.status == .notFound) {
+            do { try service.register() }
+            catch { completion(error.localizedDescription); return }
+        }
         guard service.status == .enabled else {
-            completion(service.status == .requiresApproval ? "需批准后台服务 · 批准后再打开开关" : nil)
+            if requiresApproval {
+                completion("需批准后台服务 · 批准后再打开开关")
+                if activating { SMAppService.openSystemSettingsLoginItems() }
+            } else { completion(activating ? "后台服务未启用，请在系统设置中批准。" : nil) }
             return
         }
         do {
@@ -58,7 +86,7 @@ final class HelperRegistration {
 
     private func finish(_ error: String?, _ completion: (String?) -> Void) {
         isRepairing = false
-        if let error { AwakeLog.app.error("Helper refresh failed: \(error, privacy: .public)") }
+        if let error { AwakeLog.app.error("Helper refresh failed: \(error)") }
         else { AwakeLog.app.notice("Updated helper is ready") }
         completion(error)
     }

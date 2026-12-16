@@ -37,7 +37,7 @@ final class RecoveryEngine {
             lastError = ""
         } catch {
             lastError = error.localizedDescription
-            AwakeLog.recovery.error("恢复失败，将重试：\(error.localizedDescription, privacy: .public)")
+            AwakeLog.recovery.error("恢复失败，将重试：\(error.localizedDescription)")
             throw error
         }
     }
